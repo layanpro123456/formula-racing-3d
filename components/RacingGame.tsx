@@ -163,8 +163,9 @@ function RacingGameShell() {
           )}
         </div>
 
-        <div className="menu-grid">
-          <div className="menu-col">
+        <div className="menu-scroll-body">
+          <div className="menu-grid">
+            <div className="menu-col">
             {/* Circuit Selector */}
             <div className="form-group">
               <label htmlFor="track-select">SELECT CIRCUIT</label>
@@ -361,6 +362,7 @@ function RacingGameShell() {
                   TILT
                 </button>
               </div>
+            </div>
             </div>
           </div>
         </div>

@@ -994,24 +994,36 @@ html, body {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: min(820px, 94%);
-  max-height: 92%;
-  overflow-y: auto;
+  width: min(820px, calc(100% - 20px));
+  max-height: calc(100% - 16px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 24px 28px;
   background: linear-gradient(135deg, rgba(11, 15, 23, 0.96) 0%, rgba(15, 23, 42, 0.9) 100%);
   border-left: 4px solid #e10600;
   backdrop-filter: blur(16px);
   border-radius: 6px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
-  touch-action: pan-y;
 }
 
 .menu-title-row {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 14px;
+}
+
+.menu-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding-right: 4px;
 }
 
 .menu-title-row .eyebrow {
@@ -1047,11 +1059,14 @@ html, body {
 }
 
 .menu-footer-bar {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 14px;
   align-items: center;
-  margin-top: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
 }
 
 .f1-menu-panel h1 {
@@ -1919,22 +1934,35 @@ html, body {
 /* Compact menu on short landscape phones and rotated portrait screens */
 @media (max-height: 540px), (max-width: 760px) {
   .f1-menu-panel {
-    width: min(760px, 95%);
-    max-height: 94%;
-    padding: 14px 18px;
+    width: min(760px, calc(100% - 16px));
+    max-height: calc(100% - 12px);
+    padding: 12px 16px;
+  }
+  .menu-title-row {
+    margin-bottom: 8px;
+    align-items: center;
+  }
+  .menu-title-row .eyebrow {
+    font-size: 9px;
+    letter-spacing: 1.8px;
   }
   .f1-menu-panel h1 {
-    font-size: 28px;
+    font-size: 24px;
+    margin-top: 2px;
   }
   .menu-grid {
-    gap: 12px;
+    gap: 10px 12px;
   }
   .form-group {
-    margin-bottom: 10px;
+    margin-bottom: 8px;
+  }
+  .form-group label {
+    font-size: 10px;
+    margin-bottom: 4px;
   }
   .f1-select {
     padding: 8px 10px;
-    font-size: 14px;
+    font-size: 13px;
   }
   .pill-btn {
     padding: 7px 6px;
@@ -1943,13 +1971,22 @@ html, body {
   .menu-footer-bar {
     grid-template-columns: 1fr auto;
     gap: 10px;
+    margin-top: 8px;
+    padding-top: 8px;
+  }
+  .circuit-info-card {
+    padding: 7px 10px;
+    font-size: 11px;
+    gap: 8px;
   }
   .f1-primary-btn {
     padding: 10px 16px;
     font-size: 16px;
+    min-height: 40px;
   }
   .controls-legend {
-    margin-top: 8px;
+    flex-shrink: 0;
+    margin-top: 6px;
     font-size: 10px;
   }
   .steer-btn {
@@ -1966,31 +2003,71 @@ html, body {
   }
 }
 
+@media (max-height: 450px) {
+  .menu-title-row .eyebrow,
+  .controls-legend {
+    display: none;
+  }
+  .f1-menu-panel h1 {
+    font-size: 21px;
+    margin-top: 0;
+  }
+}
+
 .landscape-stage.is-rotated .f1-menu-panel {
-  width: min(760px, 95%);
-  max-height: 94%;
-  padding: 14px 18px;
+  width: min(760px, calc(100% - 16px));
+  max-height: calc(100% - 12px);
+  padding: 12px 16px;
+}
+.landscape-stage.is-rotated .menu-title-row {
+  margin-bottom: 8px;
+  align-items: center;
+}
+.landscape-stage.is-rotated .menu-title-row .eyebrow {
+  display: none;
 }
 .landscape-stage.is-rotated .f1-menu-panel h1 {
-  font-size: 28px;
+  font-size: 22px;
+  margin-top: 0;
+}
+.landscape-stage.is-rotated .menu-scroll-body {
+  touch-action: pan-x pan-y;
 }
 .landscape-stage.is-rotated .menu-grid {
-  gap: 12px;
+  gap: 10px 12px;
 }
 .landscape-stage.is-rotated .form-group {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+}
+.landscape-stage.is-rotated .form-group label {
+  font-size: 10px;
+  margin-bottom: 4px;
 }
 .landscape-stage.is-rotated .f1-select {
-  padding: 8px 10px;
-  font-size: 14px;
+  padding: 7px 10px;
+  font-size: 13px;
 }
 .landscape-stage.is-rotated .pill-btn {
-  padding: 7px 6px;
-  font-size: 12px;
+  padding: 6px 5px;
+  font-size: 11px;
+}
+.landscape-stage.is-rotated .menu-footer-bar {
+  margin-top: 8px;
+  padding-top: 8px;
+  gap: 10px;
+}
+.landscape-stage.is-rotated .circuit-info-card {
+  padding: 7px 10px;
+  font-size: 11px;
+  gap: 8px;
 }
 .landscape-stage.is-rotated .f1-primary-btn {
-  padding: 10px 16px;
-  font-size: 16px;
+  padding: 9px 16px;
+  font-size: 15px;
+  min-height: 38px;
+}
+.landscape-stage.is-rotated .controls-legend {
+  display: none;
 }
 .landscape-stage.is-rotated .steer-btn {
   width: 72px;
@@ -2008,9 +2085,13 @@ html, body {
 @media (max-width: 560px) {
   .landscape-stage:not(.is-rotated) .menu-grid {
     grid-template-columns: 1fr;
-    gap: 8px;
+    gap: 6px;
   }
   .landscape-stage:not(.is-rotated) .menu-footer-bar {
     grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .landscape-stage:not(.is-rotated) .controls-legend {
+    display: none;
   }
 }

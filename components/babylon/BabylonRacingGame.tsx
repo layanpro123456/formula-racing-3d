@@ -36,7 +36,7 @@ import { VehiclePhysics, TelemetryData } from "@/lib/physics/VehiclePhysics";
 import { AISimulator, AICarState } from "@/lib/ai/AIDriver";
 import { CollisionSystem } from "@/lib/physics/CollisionSystem";
 import { engineAudio } from "@/lib/audio/EngineSound";
-import { RacingHUD, CollisionAlert } from "@/components/RacingHUD";
+import { RacingHUD, CollisionAlert, TrackLimitsAlert } from "@/components/RacingHUD";
 import { InputManager, TouchSteerScheme } from "@/lib/input/InputManager";
 import { TireSmokeSystem } from "@/lib/effects/TireSmokeSystem";
 import { BarrierSparkSystem } from "@/lib/effects/BarrierSparkSystem";
@@ -69,7 +69,7 @@ const defaultTelemetry: TelemetryData = {
   speedKmh: 0,
   speedMs: 0,
   gear: 1,
-  rpm: 4000,
+  rpm: 1800,
   rpmRatio: 0,
   currentT: 0,
   isReverse: false,
@@ -89,7 +89,8 @@ const defaultTelemetry: TelemetryData = {
   suspensionOffsets: [0, 0, 0, 0],
   penaltySeconds: 0,
   warnings: 0,
-  drsLocked: false
+  drsLocked: false,
+  drsDistanceMeters: 0
 };
 
 export default function BabylonRacingGame({
@@ -122,8 +123,15 @@ export default function BabylonRacingGame({
   const [isPaused, setIsPaused] = useState(false);
   const [isFinished, setIsFinished] = useState(false);
   const [collisionAlert, setCollisionAlert] = useState<CollisionAlert | null>(null);
+  const [trackLimitsAlert, setTrackLimitsAlert] = useState<TrackLimitsAlert | null>(null);
   const [impactFlashSeq, setImpactFlashSeq] = useState(0);
   const [finalRaceTime, setFinalRaceTime] = useState(0);
+  const [lastLapTime, setLastLapTime] = useState<number | null>(null);
+  const [bestLapTime, setBestLapTime] = useState<number | null>(null);
+  const [lapDelta, setLapDelta] = useState<number | null>(null);
+  const [lapTimes, setLapTimes] = useState<number[]>([]);
+  const [restartSeq, setRestartSeq] = useState(0);
+  const [showPauseControls, setShowPauseControls] = useState(false);
   const showTouchControls =
     touchControlMode === "on" || (touchControlMode === "auto" && isTouchDevice);
   const [steeringSensitivity, setSteeringSensitivity] = useState<number>(() => {
@@ -156,6 +164,9 @@ export default function BabylonRacingGame({
   const inputManager = useMemo(() => new InputManager(), []);
   const cameraJoltRef = useRef<number>(0);
   const pendingCenterResetRef = useRef<boolean>(false);
+  const pendingRestartRef = useRef<boolean>(false);
+  const bestLapTimeRef = useRef<number | null>(null);
+  const trackLimitsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const collisionAlertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const collisionAlertIdRef = useRef<number>(0);
 
@@ -209,6 +220,27 @@ export default function BabylonRacingGame({
       return;
     }
     pendingCenterResetRef.current = true;
+  }, []);
+
+  const handleRestartRace = useCallback(() => {
+    pendingRestartRef.current = true;
+    pendingCenterResetRef.current = false;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    isFinishedRef.current = false;
+    setIsFinished(false);
+    playerLapRef.current = 1;
+    setPlayerLap(1);
+    setLastLapTime(null);
+    setBestLapTime(null);
+    bestLapTimeRef.current = null;
+    setLapDelta(null);
+    setLapTimes([]);
+    setFinalRaceTime(0);
+    setCollisionAlert(null);
+    setTrackLimitsAlert(null);
+    raceCommentary.clearQueue();
+    setRestartSeq((s) => s + 1);
   }, []);
 
   const handleSensitivityChange = useCallback((val: number) => {
@@ -299,7 +331,7 @@ export default function BabylonRacingGame({
       setCountdown(null);
       countdownRef.current = null;
     }
-  }, [sessionMode]);
+  }, [sessionMode, restartSeq]);
 
   // Babylon Engine & Scene Lifecycle (Decoupled from camera toggle and pause state)
   useEffect(() => {
@@ -585,6 +617,23 @@ export default function BabylonRacingGame({
         inputManager.triggerHaptic(180, intensity * 0.6, intensity);
       };
 
+      // Connect track-limits violations to Race Control banner
+      physicsRef.current.onTrackLimitsEvent = (penaltyAdded: number, warnings: number, totalPenalty: number) => {
+        collisionAlertIdRef.current += 1;
+        setTrackLimitsAlert({
+          id: collisionAlertIdRef.current,
+          warnings,
+          penaltyAdded,
+          totalPenalty
+        });
+        if (trackLimitsTimerRef.current) {
+          clearTimeout(trackLimitsTimerRef.current);
+        }
+        trackLimitsTimerRef.current = setTimeout(() => {
+          setTrackLimitsAlert(null);
+        }, 3600);
+      };
+
       // Initialize AI Grid
       if (sessionMode === "grandprix") {
         aiSim.initializeGrid(track, spline);
@@ -612,6 +661,7 @@ export default function BabylonRacingGame({
       const camTarget = new Vector3();
       const camTargetCurrent = new Vector3(camTargetInitX, camTargetInitY, camTargetInitZ);
       let prevT = 0;
+      let maxTThisLap = 0;
       let lastGantryCountdown: number | null | undefined = undefined;
 
       // Opt-in zero-allocation ?autopilot=1 demo driver (for automated lap video capture)
@@ -648,6 +698,28 @@ export default function BabylonRacingGame({
         const dt = Number.isFinite(rawDt) && rawDt > 0 ? Math.min(rawDt, 0.04) : 0.016;
 
         if (!isPausedRef.current && !isFinishedRef.current) {
+          if (pendingRestartRef.current) {
+            pendingRestartRef.current = false;
+            pendingCenterResetRef.current = false;
+            cameraJoltRef.current = 0;
+            prevT = 0;
+            maxTThisLap = 0;
+            physicsRef.current.reset(startPt, startHeading, track, spline);
+            collisionSystem.reset();
+            if (sessionMode === "grandprix") {
+              aiSim.initializeGrid(track, spline);
+              setAiCars([...aiSim.cars]);
+            }
+            camera.position.set(
+              startPt.x - Math.sin(startHeading) * 5.2,
+              startPt.y + 1.85,
+              startPt.z - Math.cos(startHeading) * 5.2
+            );
+            camTargetCurrent.set(camTargetInitX, camTargetInitY, camTargetInitZ);
+            camera.setTarget(camTargetCurrent);
+            setTelemetry({ ...defaultTelemetry });
+          }
+
           const isRaceActive = countdownRef.current === null || countdownRef.current === 0;
           const didCenterReset = isRaceActive && pendingCenterResetRef.current;
 
@@ -732,7 +804,7 @@ export default function BabylonRacingGame({
           // Step Physics Engine (or execute in-place centerline reset at zero speed)
           const tData = didCenterReset
             ? physicsRef.current.resetToTrackCenter(track, spline)
-            : physicsRef.current.update(dt, inputs, track, spline);
+            : physicsRef.current.update(dt, inputs, track, spline, isRaceActive);
 
           // Step AI Simulation & Physical Car-to-Car Collision Resolution (before mesh sync)
           if (sessionMode === "grandprix") {
@@ -974,24 +1046,39 @@ export default function BabylonRacingGame({
             Math.abs(physicsRef.current.steerAngle) > 0.35
           );
 
-          // Lap detection
-          if (prevT > 0.85 && physicsRef.current.currentT < 0.15) {
-            setPlayerLap((curr) => {
-              if (curr >= totalLaps) {
-                setFinalRaceTime(physicsRef.current.totalRaceTime);
-                setIsFinished(true);
-                isFinishedRef.current = true;
-                engineAudio.stop();
-                raceCommentary.clearQueue();
-                return curr;
-              }
-              const nextLap = curr + 1;
-              playerLapRef.current = nextLap;
-              return nextLap;
-            });
-            physicsRef.current.lapTime = 0;
+          // Track maximum mid-lap progress to guard against false lap triggers from reversing at t=0
+          const curT = physicsRef.current.currentT;
+          if (curT > 0.15 && curT < 0.92) {
+            maxTThisLap = Math.max(maxTThisLap, curT);
           }
-          prevT = physicsRef.current.currentT;
+
+          // Lap detection (requires genuine progress around the circuit)
+          if (prevT > 0.85 && curT < 0.15 && maxTThisLap > 0.65 && physicsRef.current.lapTime > 8.0) {
+            const completedLap = physicsRef.current.lapTime;
+            physicsRef.current.lapTime = 0;
+            maxTThisLap = 0;
+            setLapTimes((prev) => [...prev, completedLap]);
+            setLastLapTime(completedLap);
+            const prevBest = bestLapTimeRef.current;
+            if (prevBest === null || completedLap < prevBest) {
+              bestLapTimeRef.current = completedLap;
+              setBestLapTime(completedLap);
+            }
+
+            const finishedLapNum = playerLapRef.current;
+            if (finishedLapNum >= totalLaps) {
+              setFinalRaceTime(physicsRef.current.totalRaceTime);
+              setIsFinished(true);
+              isFinishedRef.current = true;
+              engineAudio.stop();
+              raceCommentary.clearQueue();
+            } else {
+              const nextLap = finishedLapNum + 1;
+              playerLapRef.current = nextLap;
+              setPlayerLap(nextLap);
+            }
+          }
+          prevT = curT;
 
           // Sync AI 3D Meshes (post-collision separation)
           if (sessionMode === "grandprix") {
@@ -1037,6 +1124,12 @@ export default function BabylonRacingGame({
           if (didCenterReset || now - lastTelemetryTimeRef.current >= 75) {
             lastTelemetryTimeRef.current = now;
             setTelemetry({ ...tData });
+            if (bestLapTimeRef.current !== null && tData.currentT > 0.02) {
+              const expectedAtT = bestLapTimeRef.current * tData.currentT;
+              setLapDelta(tData.lapTime - expectedAtT);
+            } else {
+              setLapDelta(null);
+            }
           }
         }
 
@@ -1058,6 +1151,9 @@ export default function BabylonRacingGame({
       isDisposed = true;
       if (collisionAlertTimerRef.current) {
         clearTimeout(collisionAlertTimerRef.current);
+      }
+      if (trackLimitsTimerRef.current) {
+        clearTimeout(trackLimitsTimerRef.current);
       }
       if (onResize) {
         window.removeEventListener("resize", onResize);
@@ -1131,6 +1227,9 @@ export default function BabylonRacingGame({
         telemetry={telemetry}
         playerLap={playerLap}
         totalLaps={totalLaps}
+        lastLapTime={lastLapTime}
+        bestLapTime={bestLapTime}
+        lapDelta={lapDelta}
         aiCars={aiCars}
         track={track}
         spline={spline}
@@ -1147,8 +1246,10 @@ export default function BabylonRacingGame({
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
         collisionAlert={collisionAlert}
+        trackLimitsAlert={trackLimitsAlert}
         impactFlashSeq={impactFlashSeq}
         onResetToTrack={handleResetToTrack}
+        onRestartRace={handleRestartRace}
         canReset={!isPaused && !isFinished && (countdown === null || countdown === 0)}
       />
 
@@ -1168,149 +1269,176 @@ export default function BabylonRacingGame({
       {isPaused && (
         <div className="modal-backdrop">
           <div className="modal pause-menu-modal">
-            <p className="eyebrow">BABYLON.JS HAVOK ENGINE</p>
-            <h2>SESSION PAUSED</h2>
-
-            {/* Steering Sensitivity Live Control */}
-            <div className="pause-sensitivity-section">
-              <div className="form-header-row">
-                <label>STEERING SENSITIVITY</label>
-                <span className="sensitivity-badge">
-                  {Math.round(steeringSensitivity * 100)}%
-                  {steeringSensitivity <= 0.75 ? " (SMOOTH)" : steeringSensitivity >= 1.25 ? " (SHARP)" : " (BALANCED)"}
-                </span>
-              </div>
-              <div className="slider-container">
-                <input
-                  type="range"
-                  min="0.5"
-                  max="1.5"
-                  step="0.05"
-                  value={steeringSensitivity}
-                  onChange={(e) => handleSensitivityChange(parseFloat(e.target.value))}
-                  className="f1-range-slider"
-                />
-              </div>
-              <div className="pills-group" style={{ marginTop: "10px" }}>
-                <button
-                  type="button"
-                  className={`pill-btn ${Math.abs(steeringSensitivity - 0.7) < 0.04 ? "active" : ""}`}
-                  onClick={() => handleSensitivityChange(0.7)}
-                >
-                  SMOOTH
-                </button>
-                <button
-                  type="button"
-                  className={`pill-btn ${Math.abs(steeringSensitivity - 1.0) < 0.04 ? "active" : ""}`}
-                  onClick={() => handleSensitivityChange(1.0)}
-                >
-                  STANDARD
-                </button>
-                <button
-                  type="button"
-                  className={`pill-btn ${Math.abs(steeringSensitivity - 1.3) < 0.04 ? "active" : ""}`}
-                  onClick={() => handleSensitivityChange(1.3)}
-                >
-                  SHARP
-                </button>
-              </div>
-
-              {onTouchControlModeChange && (
-                <div className="pause-touch-group">
-                  <label>TOUCH CONTROLS</label>
-                  <div className="pills-group">
-                    <button
-                      type="button"
-                      className={`pill-btn ${touchControlMode === "auto" ? "active" : ""}`}
-                      onClick={() => onTouchControlModeChange("auto")}
-                    >
-                      AUTO
-                    </button>
-                    <button
-                      type="button"
-                      className={`pill-btn ${touchControlMode === "on" ? "active" : ""}`}
-                      onClick={() => onTouchControlModeChange("on")}
-                    >
-                      ON
-                    </button>
-                    <button
-                      type="button"
-                      className={`pill-btn ${touchControlMode === "off" ? "active" : ""}`}
-                      onClick={() => onTouchControlModeChange("off")}
-                    >
-                      OFF
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {onSteerSchemeChange && showTouchControls && (
-                <div className="pause-touch-group">
-                  <label>STEER MODE</label>
-                  <div className="pills-group">
-                    <button
-                      type="button"
-                      className={`pill-btn ${steerScheme === "buttons" ? "active" : ""}`}
-                      onClick={() => onSteerSchemeChange("buttons")}
-                    >
-                      BUTTONS
-                    </button>
-                    <button
-                      type="button"
-                      className={`pill-btn ${steerScheme === "slider" ? "active" : ""}`}
-                      onClick={() => onSteerSchemeChange("slider")}
-                    >
-                      SLIDER
-                    </button>
-                    <button
-                      type="button"
-                      className={`pill-btn ${steerScheme === "tilt" ? "active" : ""}`}
-                      onClick={() => onSteerSchemeChange("tilt")}
-                    >
-                      TILT
-                    </button>
-                  </div>
-                </div>
-              )}
-              {onGraphicsTierChange && (
-                <div className="pause-touch-group">
-                  <label>GRAPHICS QUALITY</label>
-                  <div className="pills-group" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
-                    {(["low", "medium", "high", "ultra"] as GraphicsTier[]).map((tier) => (
-                      <button
-                        key={tier}
-                        type="button"
-                        className={`pill-btn ${graphicsTier === tier ? "active" : ""}`}
-                        onClick={() => onGraphicsTierChange(tier)}
-                      >
-                        {tier.toUpperCase()}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {onWeatherPresetChange && (
-                <div className="pause-touch-group">
-                  <label>WEATHER &amp; LIGHTING</label>
-                  <select
-                    className="f1-select"
-                    value={weatherPreset}
-                    onChange={(e) => onWeatherPresetChange(e.target.value as WeatherPreset)}
-                  >
-                    <option value="midday">CLEAR DAYLIGHT</option>
-                    <option value="golden">GOLDEN HOUR</option>
-                    <option value="overcast">OVERCAST</option>
-                    <option value="wet">WET TRACK (SSR)</option>
-                    <option value="night">NIGHT FLOODLIT</option>
-                  </select>
-                </div>
-              )}
+            <div className="pause-modal-header">
+              <p className="eyebrow">BABYLON.JS HAVOK ENGINE</p>
+              <h2>SESSION PAUSED</h2>
             </div>
 
-            <div className="modal-btn-row">
+            {/* Scrollable Settings Body (keeps action buttons pinned above the fold) */}
+            <div className="pause-scroll-body">
+              <div className="pause-sensitivity-section">
+                <div className="form-header-row">
+                  <label>STEERING SENSITIVITY</label>
+                  <span className="sensitivity-badge">
+                    {Math.round(steeringSensitivity * 100)}%
+                    {steeringSensitivity <= 0.75 ? " (SMOOTH)" : steeringSensitivity >= 1.25 ? " (SHARP)" : " (BALANCED)"}
+                  </span>
+                </div>
+                <div className="slider-container">
+                  <input
+                    type="range"
+                    min="0.5"
+                    max="1.5"
+                    step="0.05"
+                    value={steeringSensitivity}
+                    onChange={(e) => handleSensitivityChange(parseFloat(e.target.value))}
+                    className="f1-range-slider"
+                  />
+                </div>
+                <div className="pills-group" style={{ marginTop: "10px" }}>
+                  <button
+                    type="button"
+                    className={`pill-btn ${Math.abs(steeringSensitivity - 0.7) < 0.04 ? "active" : ""}`}
+                    onClick={() => handleSensitivityChange(0.7)}
+                  >
+                    SMOOTH
+                  </button>
+                  <button
+                    type="button"
+                    className={`pill-btn ${Math.abs(steeringSensitivity - 1.0) < 0.04 ? "active" : ""}`}
+                    onClick={() => handleSensitivityChange(1.0)}
+                  >
+                    STANDARD
+                  </button>
+                  <button
+                    type="button"
+                    className={`pill-btn ${Math.abs(steeringSensitivity - 1.3) < 0.04 ? "active" : ""}`}
+                    onClick={() => handleSensitivityChange(1.3)}
+                  >
+                    SHARP
+                  </button>
+                </div>
+
+                {onTouchControlModeChange && (
+                  <div className="pause-touch-group">
+                    <label>TOUCH CONTROLS</label>
+                    <div className="pills-group">
+                      <button
+                        type="button"
+                        className={`pill-btn ${touchControlMode === "auto" ? "active" : ""}`}
+                        onClick={() => onTouchControlModeChange("auto")}
+                      >
+                        AUTO
+                      </button>
+                      <button
+                        type="button"
+                        className={`pill-btn ${touchControlMode === "on" ? "active" : ""}`}
+                        onClick={() => onTouchControlModeChange("on")}
+                      >
+                        ON
+                      </button>
+                      <button
+                        type="button"
+                        className={`pill-btn ${touchControlMode === "off" ? "active" : ""}`}
+                        onClick={() => onTouchControlModeChange("off")}
+                      >
+                        OFF
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {onSteerSchemeChange && showTouchControls && (
+                  <div className="pause-touch-group">
+                    <label>STEER MODE</label>
+                    <div className="pills-group">
+                      <button
+                        type="button"
+                        className={`pill-btn ${steerScheme === "buttons" ? "active" : ""}`}
+                        onClick={() => onSteerSchemeChange("buttons")}
+                      >
+                        BUTTONS
+                      </button>
+                      <button
+                        type="button"
+                        className={`pill-btn ${steerScheme === "slider" ? "active" : ""}`}
+                        onClick={() => onSteerSchemeChange("slider")}
+                      >
+                        SLIDER
+                      </button>
+                      <button
+                        type="button"
+                        className={`pill-btn ${steerScheme === "tilt" ? "active" : ""}`}
+                        onClick={() => onSteerSchemeChange("tilt")}
+                      >
+                        TILT
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {onGraphicsTierChange && (
+                  <div className="pause-touch-group">
+                    <label>GRAPHICS QUALITY</label>
+                    <div className="pills-group" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
+                      {(["low", "medium", "high", "ultra"] as GraphicsTier[]).map((tier) => (
+                        <button
+                          key={tier}
+                          type="button"
+                          className={`pill-btn ${graphicsTier === tier ? "active" : ""}`}
+                          onClick={() => onGraphicsTierChange(tier)}
+                        >
+                          {tier.toUpperCase()}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {onWeatherPresetChange && (
+                  <div className="pause-touch-group">
+                    <label>WEATHER &amp; LIGHTING</label>
+                    <select
+                      className="f1-select"
+                      value={weatherPreset}
+                      onChange={(e) => onWeatherPresetChange(e.target.value as WeatherPreset)}
+                    >
+                      <option value="midday">CLEAR DAYLIGHT</option>
+                      <option value="golden">GOLDEN HOUR</option>
+                      <option value="overcast">OVERCAST</option>
+                      <option value="wet">WET TRACK (SSR)</option>
+                      <option value="night">NIGHT FLOODLIT</option>
+                    </select>
+                  </div>
+                )}
+
+                <div className="pause-touch-group">
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ width: "100%" }}
+                    onClick={() => setShowPauseControls((v) => !v)}
+                  >
+                    {showPauseControls ? "HIDE CONTROLS ▲" : "CONTROLS & HOW TO PLAY ▼"}
+                  </button>
+                  {showPauseControls && (
+                    <div className="pause-controls-ref">
+                      <div className="htp-row"><span>GAS / BRAKE</span><kbd>W/↑ · S/↓</kbd></div>
+                      <div className="htp-row"><span>STEER</span><kbd>A/D · ←/→</kbd></div>
+                      <div className="htp-row"><span>DRS (GREEN ZONES)</span><kbd>E / SPACE</kbd></div>
+                      <div className="htp-row"><span>RESET TO TRACK</span><kbd>R</kbd></div>
+                      <div className="htp-row"><span>CAMERA / MUTE</span><kbd>C · M</kbd></div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="modal-btn-row pause-modal-footer">
               <button type="button" className="primary-btn" onClick={handleTogglePause}>
                 RESUME <span>→</span>
+              </button>
+              <button type="button" className="secondary-btn" onClick={handleRestartRace}>
+                RESTART RACE
               </button>
               <button type="button" className="secondary-btn" onClick={onExitToMenu}>
                 EXIT TO PADDOCK
@@ -1320,33 +1448,103 @@ export default function BabylonRacingGame({
         </div>
       )}
 
-      {/* Victory Modal */}
+      {/* Race Results / Checkered Flag Modal */}
       {isFinished && (() => {
         const trackSec = Number.isFinite(finalRaceTime) && finalRaceTime > 0 ? finalRaceTime : telemetry.lapTime;
         const penSec = Number.isFinite(telemetry.penaltySeconds) ? telemetry.penaltySeconds : 0;
         const totalSec = trackSec + penSec;
-        const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}`;
+        const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(3).padStart(6, "0")}`;
+
+        const playerProgress = totalLaps + (Number.isFinite(telemetry.currentT) ? telemetry.currentT : 0);
+        const standings = [
+          {
+            id: "player",
+            name: "YOU",
+            number: 1,
+            progress: playerProgress,
+            penaltySeconds: penSec,
+            isPlayer: true
+          },
+          ...aiCars.map((ai) => ({
+            id: ai.id,
+            name: ai.name,
+            number: ai.number,
+            progress: ai.lap + ai.t,
+            penaltySeconds: Number.isFinite(ai.penaltySeconds) ? ai.penaltySeconds : 0,
+            isPlayer: false
+          }))
+        ].sort((a, b) => b.progress - a.progress);
+
+        const finalPos = standings.findIndex((s) => s.isPlayer) + 1;
+        const leaderProg = standings[0]?.progress ?? playerProgress;
+
         return (
           <div className="modal-backdrop">
             <div className="victory-modal">
               <p className="eyebrow">BABYLON.JS RACE CONTROL</p>
               <h2>CHECKERED FLAG</h2>
               <div className="victory-pos">
-                FINAL TIME: {fmt(totalSec)}
+                {sessionMode === "grandprix" ? `FINISHED P${finalPos} / ${standings.length} · ` : ""}
+                {fmt(totalSec)}
               </div>
               <div className="victory-breakdown">
                 <div className="victory-row">
                   <span>TRACK TIME</span>
                   <span>{fmt(trackSec)}</span>
                 </div>
+                <div className="victory-row">
+                  <span>BEST LAP</span>
+                  <span>{bestLapTime !== null ? fmt(bestLapTime) : fmt(trackSec)}</span>
+                </div>
                 <div className={`victory-row ${penSec > 0 ? "has-penalty" : "clean"}`}>
                   <span>RACE PENALTIES</span>
                   <span>{penSec > 0 ? `+${penSec.toFixed(1)}s` : "CLEAN (0.0s)"}</span>
                 </div>
               </div>
-              <button className="primary-btn" onClick={onExitToMenu}>
-                RETURN TO PADDOCK <span>→</span>
-              </button>
+
+              {lapTimes.length > 0 && (
+                <div className="results-section">
+                  <div className="results-section-title">LAP SPLITS</div>
+                  <div className="results-splits-grid">
+                    {lapTimes.map((lt, idx) => (
+                      <div
+                        key={idx}
+                        className={`results-split-chip ${bestLapTime !== null && Math.abs(lt - bestLapTime) < 0.001 ? "best" : ""}`}
+                      >
+                        <span>LAP {idx + 1}</span>
+                        <b>{fmt(lt)}</b>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {sessionMode === "grandprix" && standings.length > 1 && (
+                <div className="results-section">
+                  <div className="results-section-title">FINAL CLASSIFICATION</div>
+                  <div className="results-standings">
+                    {standings.map((driver, idx) => {
+                      const gap = Math.max(0, leaderProg - driver.progress) * 85.0;
+                      return (
+                        <div key={driver.id} className={`results-standing-row ${driver.isPlayer ? "is-player" : ""}`}>
+                          <span className="pos">P{idx + 1}</span>
+                          <span className="drv">#{driver.number} {driver.name}</span>
+                          <span className="gap">{idx === 0 ? "WINNER" : `+${gap.toFixed(2)}s`}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="modal-btn-row" style={{ marginTop: "14px" }}>
+                <button type="button" className="primary-btn" onClick={handleRestartRace}>
+                  RESTART RACE <span>↻</span>
+                </button>
+                <button type="button" className="secondary-btn" onClick={onExitToMenu}>
+                  RETURN TO PADDOCK <span>→</span>
+                </button>
+              </div>
             </div>
           </div>
         );

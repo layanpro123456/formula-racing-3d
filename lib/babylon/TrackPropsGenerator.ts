@@ -345,6 +345,66 @@ export function createTracksideProps(
   }
 
   // =========================================================================
+  // 4b. 3D DRS Zone Activation Boards & Tarmac Markers
+  // =========================================================================
+  if (Array.isArray(track.drsZones) && track.drsZones.length > 0) {
+    const drsTex = new DynamicTexture("drsZoneBoardTex", { width: 256, height: 128 }, scene);
+    const dCtx = drsTex.getContext() as CanvasRenderingContext2D;
+    if (dCtx) {
+      dCtx.fillStyle = "#064e3b";
+      dCtx.fillRect(0, 0, 256, 128);
+      dCtx.strokeStyle = "#10b981";
+      dCtx.lineWidth = 8;
+      dCtx.strokeRect(6, 6, 244, 116);
+      dCtx.fillStyle = "#34d399";
+      dCtx.font = "900 62px sans-serif";
+      dCtx.textAlign = "center";
+      dCtx.textBaseline = "middle";
+      dCtx.fillText("DRS", 128, 66);
+      drsTex.update();
+    }
+    drsTex.anisotropicFilteringLevel = maxAnisotropy;
+    const drsBoardMat = new PBRMaterial("drsBoardMat", scene);
+    drsBoardMat.albedoTexture = drsTex;
+    drsBoardMat.emissiveColor = new Color3(0.06, 0.45, 0.25);
+    drsBoardMat.roughness = 0.45;
+    drsBoardMat.metallic = 0.1;
+
+    const drsStripMat = new PBRMaterial("drsStripMat", scene);
+    drsStripMat.albedoColor = new Color3(0.06, 0.72, 0.50);
+    drsStripMat.emissiveColor = new Color3(0.04, 0.35, 0.22);
+    drsStripMat.roughness = 0.6;
+    drsStripMat.metallic = 0.0;
+
+    track.drsZones.forEach((zone, idx) => {
+      const zu = ((zone.start % 1) + 1) % 1;
+      spline.getPointAtToRef(zu, pt);
+      spline.getTangentAtToRef(zu, tan);
+      Vector3.CrossToRef(tan, up, side);
+      side.normalize();
+      const yaw = Math.atan2(tan.x, tan.z);
+
+      // Tarmac DRS activation line across track width
+      const drsLine = MeshBuilder.CreateBox(`drsLine_${idx}`, { width: track.width * 0.96, height: 0.02, depth: 0.45 }, scene);
+      drsLine.parent = root;
+      drsLine.position.set(pt.x, pt.y + 0.04, pt.z);
+      drsLine.rotation.y = yaw;
+      drsLine.material = drsStripMat;
+
+      // Left & Right glowing DRS boards facing oncoming drivers
+      for (const sSign of [-1, 1]) {
+        const bPos = pt.add(side.scale(sSign * (barrierOffset + 0.35)));
+        bPos.y += 1.45;
+        const drsBoard = MeshBuilder.CreatePlane(`drsBoard_${idx}_${sSign > 0 ? "L" : "R"}`, { width: 1.9, height: 0.95 }, scene);
+        drsBoard.parent = root;
+        drsBoard.position.copyFrom(bPos);
+        drsBoard.rotation.y = Math.atan2(-tan.x, -tan.z);
+        drsBoard.material = drsBoardMat;
+      }
+    });
+  }
+
+  // =========================================================================
   // 5. Trackside Sponsor Hoardings & Night Floodlight Towers (ThinInstance)
   // =========================================================================
   const hoardingMaster = MeshBuilder.CreateBox("hoardingMaster", { width: 0.18, height: 1.1, depth: 6.0 }, scene);

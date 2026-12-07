@@ -50,6 +50,7 @@ export interface TelemetryData {
   penaltySeconds: number;
   warnings: number;
   drsLocked: boolean;
+  drsDistanceMeters: number;
 }
 
 export class VehiclePhysics {
@@ -65,9 +66,10 @@ export class VehiclePhysics {
   public steerAngle: number = 0;      // radians
   public steeringSensitivity: number = 1.0;
   public gear: number = 1;
-  public rpm: number = 4000;          // 4000 to 12500 RPM
+  public rpm: number = 1800;          // 1800 to 12500 RPM
   public drsActive: boolean = false;
   public drsAvailable: boolean = false;
+  public drsDistanceMeters: number = 0;
 
   // Track progress tracking
   public currentT: number = 0;
@@ -136,16 +138,19 @@ export class VehiclePhysics {
   public warnings: number = 0;
   public drsLockedTimer: number = 0;
   public totalRaceTime: number = 0;
+  private offTrackDuration: number = 0;
+  private trackLimitsCooldown: number = 0;
 
   public onBarrierImpact?: (impactSpeed: number) => void;
   public onGearShift?: (newGear: number, oldGear: number) => void;
+  public onTrackLimitsEvent?: (penaltyAdded: number, warnings: number, totalPenalty: number) => void;
 
   // Reusable telemetry output object (zero allocations)
   private _telemetryData: TelemetryData = {
     speedKmh: 0,
     speedMs: 0,
     gear: 1,
-    rpm: 4000,
+    rpm: 1800,
     rpmRatio: 0,
     currentT: 0,
     isReverse: false,
@@ -165,7 +170,8 @@ export class VehiclePhysics {
     suspensionOffsets: [0, 0, 0, 0],
     penaltySeconds: 0,
     warnings: 0,
-    drsLocked: false
+    drsLocked: false,
+    drsDistanceMeters: 0
   };
 
   // F1 Vehicle Physical Constants
@@ -176,9 +182,9 @@ export class VehiclePhysics {
   private readonly g = 9.81;
 
   // Calibrated gear max speeds (m/s) at ~12,200 RPM
-  private readonly gearMaxSpeeds = [0, 27, 38, 49, 61, 73, 83, 92, 102];
+  private readonly gearMaxSpeeds = [0, 20, 31, 43, 55, 67, 78, 90, 102];
   // Calibrated base acceleration per gear (m/s²)
-  private readonly gearBaseAccel = [0, 18.2, 14.8, 12.5, 10.5, 8.8, 7.4, 6.2, 5.2];
+  private readonly gearBaseAccel = [0, 21.5, 17.5, 14.5, 12.0, 9.8, 8.0, 6.6, 5.4];
 
   public reset(startPos: Vector3, startHeading: number, track?: Track, spline?: Spline3D) {
     this.position.copyFrom(startPos);
@@ -202,7 +208,7 @@ export class VehiclePhysics {
     this.lateralVelocity = 0;
     this.steerAngle = 0;
     this.gear = 1;
-    this.rpm = 4000;
+    this.rpm = 1800;
     this.shiftCooldown = 0;
     this.shiftCutTimer = 0;
     this.isShifting = false;
@@ -223,6 +229,8 @@ export class VehiclePhysics {
     this.warnings = 0;
     this.drsLockedTimer = 0;
     this.totalRaceTime = 0;
+    this.offTrackDuration = 0;
+    this.trackLimitsCooldown = 0;
     this.suspensionOffsets[0] = 0;
     this.suspensionOffsets[1] = 0;
     this.suspensionOffsets[2] = 0;
@@ -275,7 +283,7 @@ export class VehiclePhysics {
     this.lateralVelocity = 0;
     this.steerAngle = 0;
     this.gear = 1;
-    this.rpm = 4000;
+    this.rpm = 1800;
     this.shiftCooldown = 0;
     this.shiftCutTimer = 0;
     this.isShifting = false;
@@ -291,7 +299,7 @@ export class VehiclePhysics {
     this.suspensionOffsets[3] = 0;
 
     this.updateSector(track);
-    this.evaluateDRS(track, false);
+    this.evaluateDRS(track, false, spline.totalLength);
     return this.publishTelemetry();
   }
 
@@ -299,7 +307,8 @@ export class VehiclePhysics {
     dt: number,
     inputs: VehicleInputs,
     track: Track,
-    spline: Spline3D
+    spline: Spline3D,
+    isRaceActive: boolean = true
   ): TelemetryData {
     // 0. Defensive runtime guard on time-delta and all internal states
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.04) : 0.016;
@@ -344,12 +353,36 @@ export class VehiclePhysics {
     if (this.drsLockedTimer > 0) {
       this.drsLockedTimer = Math.max(0, this.drsLockedTimer - safeDt);
     }
-    this.evaluateDRS(track, !!inputs.drs);
+    this.evaluateDRS(track, isRaceActive && !!inputs.drs, spline.totalLength);
+
+    // Pre-race grid hold: keep car stationary and race/lap clocks at zero until lights out
+    if (!isRaceActive) {
+      this.speed = 0;
+      this.lateralVelocity = 0;
+      this.velocity.set(0, 0, 0);
+      this.gForceLat = 0;
+      this.gForceLong = 0;
+      this.tireSlip = 0;
+      this.isLockup = false;
+      this.queryTrackPosition(spline, track);
+      spline.sampleRoadSurface(this.currentT, this.signedLateralDistance, track.width, this._centerSurface);
+      if (Number.isFinite(this._centerSurface.roadY)) {
+        this.position.y = this._centerSurface.roadY;
+      }
+      if (this._centerSurface.tangent.lengthSquared() > 1e-6) {
+        this.surfaceForward.copyFrom(this._centerSurface.tangent).normalize();
+      }
+      if (this._centerSurface.normal.lengthSquared() > 1e-6) {
+        this.surfaceNormal.copyFrom(this._centerSurface.normal).normalize();
+      }
+      this.updateGearsAndRPM(safeDt, throttle, brake);
+      return this.publishTelemetry();
+    }
 
     // 4. Surface Friction & Aerodynamics
     let frictionMu = 1.0;
     if (this.onKerb) frictionMu = 0.88;
-    else if (this.offTrack) frictionMu = 0.42;
+    else if (this.offTrack) frictionMu = 0.34;
 
     const dragCoeff = this.drsActive ? 0.28 : 0.44;
     const downforceCoeff = this.drsActive ? 0.62 : 1.28;
@@ -385,9 +418,9 @@ export class VehiclePhysics {
         } else {
           const gIndex = Math.max(1, Math.min(8, this.gear));
           const baseAccel = this.gearBaseAccel[gIndex];
-          // Realistic internal combustion torque plateau across 4000 to 12200 RPM
-          const rpmNorm = clamp((this.rpm - 4000) / (12200 - 4000), 0, 1);
-          const torqueFactor = 0.82 + 0.18 * Math.sin(rpmNorm * Math.PI);
+          // Realistic internal combustion torque plateau across 1800 to 12200 RPM
+          const rpmNorm = clamp((this.rpm - 1800) / (12200 - 1800), 0, 1);
+          const torqueFactor = 0.84 + 0.16 * Math.sin(rpmNorm * Math.PI);
           accelForce = baseAccel * torqueFactor * frictionMu * throttle;
         }
       }
@@ -421,8 +454,9 @@ export class VehiclePhysics {
     const coolingRate = 1.6 + (Math.max(0, this.speed) / 24);
     this.brakeTemp = Math.max(100, lerp(this.brakeTemp, 100, safeDt * coolingRate));
 
-    // Rolling resistance & Net longitudinal acceleration
-    const rollingResist = 0.8 + (Math.max(0, this.speed) * 0.008);
+    // Rolling resistance, off-track gravel/grass drag & Net longitudinal acceleration
+    const offTrackDrag = this.offTrack ? Math.max(0, this.speed) * 0.85 : 0;
+    const rollingResist = 0.8 + (Math.max(0, this.speed) * 0.008) + offTrackDrag;
     let netLongitudinalAccel = 0;
     if (this.speed > 0.05) {
       const resistance = brakeForce + dragDecel + rollingResist;
@@ -560,7 +594,26 @@ export class VehiclePhysics {
     this.suspensionOffsets[2] = clamp(this.pitch * 0.4 + this.roll * 0.3, -0.06, 0.06);
     this.suspensionOffsets[3] = clamp(this.pitch * 0.4 - this.roll * 0.3, -0.06, 0.06);
 
-    // 14. Lap Timer & Sector Detection
+    // 14. Track Limits Penalty & Lap Timer
+    if (this.trackLimitsCooldown > 0) {
+      this.trackLimitsCooldown = Math.max(0, this.trackLimitsCooldown - safeDt);
+    }
+    if (this.offTrack && Math.abs(this.speed) > 5.0) {
+      this.offTrackDuration += safeDt;
+      if (this.offTrackDuration >= 0.8 && this.trackLimitsCooldown <= 0) {
+        this.warnings += 1;
+        this.trackLimitsCooldown = 3.0;
+        let penaltyAdded = 0;
+        if (this.warnings >= 3) {
+          penaltyAdded = 2;
+          this.penaltySeconds += penaltyAdded;
+        }
+        this.onTrackLimitsEvent?.(penaltyAdded, this.warnings, this.penaltySeconds);
+      }
+    } else if (!this.offTrack) {
+      this.offTrackDuration = Math.max(0, this.offTrackDuration - safeDt * 2.0);
+    }
+
     this.lapTime += safeDt;
     this.totalRaceTime += safeDt;
 
@@ -570,13 +623,13 @@ export class VehiclePhysics {
 
   private publishTelemetry(): TelemetryData {
     const safeSpeedVal = Number.isFinite(this.speed) ? this.speed : 0;
-    const safeRpmVal = Number.isFinite(this.rpm) ? this.rpm : 4000;
+    const safeRpmVal = Number.isFinite(this.rpm) ? this.rpm : 1800;
 
     this._telemetryData.speedKmh = Math.round(safeSpeedVal * 3.6);
     this._telemetryData.speedMs = safeSpeedVal;
     this._telemetryData.gear = Number.isFinite(this.gear) ? this.gear : 1;
     this._telemetryData.rpm = Math.round(safeRpmVal);
-    this._telemetryData.rpmRatio = clamp((safeRpmVal - 4000) / (12500 - 4000), 0, 1);
+    this._telemetryData.rpmRatio = clamp((safeRpmVal - 1800) / (12500 - 1800), 0, 1);
     this._telemetryData.currentT = Number.isFinite(this.currentT) ? this.currentT : 0;
     this._telemetryData.isReverse = this.gear === -1 || safeSpeedVal < -0.2;
     this._telemetryData.isShifting = this.isShifting;
@@ -595,6 +648,7 @@ export class VehiclePhysics {
     this._telemetryData.penaltySeconds = this.penaltySeconds;
     this._telemetryData.warnings = this.warnings;
     this._telemetryData.drsLocked = this.drsLockedTimer > 0;
+    this._telemetryData.drsDistanceMeters = Math.round(this.drsDistanceMeters);
 
     return this._telemetryData;
   }
@@ -640,26 +694,35 @@ export class VehiclePhysics {
     this.updateSector(track);
   }
 
-  private evaluateDRS(track: Track, drsRequested: boolean) {
+  private evaluateDRS(track: Track, drsRequested: boolean, trackLen: number = 3500) {
     this.drsAvailable = false;
+    let minNextDistT = 1.0;
+    const safeLen = trackLen > 0 ? trackLen : 3500;
+
+    if (Array.isArray(track.drsZones) && track.drsZones.length > 0) {
+      for (const zone of track.drsZones) {
+        const inZone = zone.start > zone.end
+          ? (this.currentT >= zone.start || this.currentT <= zone.end)
+          : (this.currentT >= zone.start && this.currentT <= zone.end);
+        if (inZone) {
+          this.drsAvailable = this.drsLockedTimer <= 0;
+          minNextDistT = 0;
+          break;
+        }
+        let distT = zone.start - this.currentT;
+        if (distT < 0) distT += 1.0;
+        if (distT < minNextDistT) {
+          minNextDistT = distT;
+        }
+      }
+      this.drsDistanceMeters = minNextDistT * safeLen;
+    } else {
+      this.drsDistanceMeters = 9999;
+    }
+
     if (this.drsLockedTimer > 0) {
       this.drsActive = false;
       return;
-    }
-    if (Array.isArray(track.drsZones)) {
-      for (const zone of track.drsZones) {
-        if (zone.start > zone.end) {
-          if (this.currentT >= zone.start || this.currentT <= zone.end) {
-            this.drsAvailable = true;
-            break;
-          }
-        } else {
-          if (this.currentT >= zone.start && this.currentT <= zone.end) {
-            this.drsAvailable = true;
-            break;
-          }
-        }
-      }
     }
 
     this.drsActive = this.drsAvailable && !!drsRequested;
@@ -713,17 +776,26 @@ export class VehiclePhysics {
         this.lateralVelocity = -this.lateralVelocity * 0.35;
       }
 
-      // 3. Wall friction: decelerate tangentially without freezing the car
+      // 3. Wall friction & glancing deflection: proportional to impact angle so parallel scraping never sticks
+      const outwardX = sign * this._splineNormal.x;
+      const outwardZ = sign * this._splineNormal.z;
+      const forwardDotOutward = this.forward.x * outwardX + this.forward.z * outwardZ;
+      const outwardDotRight = outwardX * this.right.x + outwardZ * this.right.z;
+
       if (impactSpeed > 1.5) {
-        this.speed = Math.max(0, this.speed - Math.min(this.speed * 0.5, 26 * dt));
-        this.onBarrierImpact?.(impactSpeed);
+        const normalImpactFactor = Math.max(0.08, forwardDotOutward);
+        const wallDecel = (4.0 + 22.0 * normalImpactFactor) * dt;
+        this.speed = Math.max(0, this.speed - Math.min(this.speed * 0.45, wallDecel));
+        if (forwardDotOutward > 0.25) {
+          this.onBarrierImpact?.(impactSpeed);
+        }
       }
 
       // 4. Glancing deflection away from barrier if heading is pointed into it:
-      const forwardDotOutward = this.forward.x * (sign * this._splineNormal.x) + this.forward.z * (sign * this._splineNormal.z);
-      if (forwardDotOutward > 0.05) {
-        const bounceSign = sign > 0 ? -1 : 1;
-        this.heading += bounceSign * 1.8 * dt;
+      if (forwardDotOutward > 0.02) {
+        // Turn away from the barrier: if barrier is on our right (+), decrease heading; if on left (-), increase heading
+        const awaySign = outwardDotRight >= 0 ? -1 : 1;
+        this.heading += awaySign * (1.6 + forwardDotOutward * 2.4) * dt;
       }
     }
   }
@@ -743,30 +815,30 @@ export class VehiclePhysics {
     if (safeSpeed < -0.2) {
       this.gear = -1;
       const revRatio = clamp(Math.abs(safeSpeed) / 14, 0, 1);
-      this.rpm = 4000 + revRatio * 5200;
+      this.rpm = 1800 + revRatio * 7400;
       return;
     }
 
     // 2. Stationary / Standstill (clutch disengaged at idle RPM)
     if (Math.abs(safeSpeed) < 0.4) {
       this.gear = 1;
-      this.rpm = 4000 + throttle * 2800;
+      this.rpm = 1800 + throttle * 4200;
       return;
     }
 
     // 3. Compute continuous RPM for current gear
-    const currentMax = this.gearMaxSpeeds[this.gear] || 27;
+    const currentMax = this.gearMaxSpeeds[this.gear] || 20;
     const speedRatioInGear = safeSpeed / currentMax;
 
     if (this.gear === 1) {
-      // Gear 1 has launch clutch slip up to ~7 m/s
-      const launchSlip = clamp(safeSpeed / 7, 0, 1);
-      const targetRpm = 4000 + (throttle > 0.1 ? 2000 : 0) + (12200 - 6000) * launchSlip * (safeSpeed / 27);
-      this.rpm = clamp(targetRpm, 4000, 12500);
+      // Gear 1 has launch clutch slip up to ~6 m/s
+      const launchSlip = clamp(safeSpeed / 6, 0, 1);
+      const targetRpm = 1800 + (throttle > 0.1 ? 3200 : 0) + (12200 - 5000) * launchSlip * (safeSpeed / 20);
+      this.rpm = clamp(targetRpm, 1800, 12500);
     } else {
       // Gears 2-8: RPM is directly proportional to road speed
       const nominalRpm = speedRatioInGear * 12200;
-      this.rpm = clamp(nominalRpm, 3800, 12500);
+      this.rpm = clamp(nominalRpm, 3400, 12500);
     }
 
     // Hold RPM if currently in shift cut

@@ -26,6 +26,7 @@ function RacingGameShell() {
   const [graphicsTier, setGraphicsTier] = useState<GraphicsTier>(() =>
     isTouchDevice ? "medium" : "high"
   );
+  const [showHowToPlay, setShowHowToPlay] = useState(false);
 
   // Load saved preferences from localStorage
   React.useEffect(() => {
@@ -156,11 +157,20 @@ function RacingGameShell() {
               GRAND PRIX <span>CHAMPIONSHIP.</span>
             </h1>
           </div>
-          {isTouchDevice && (
-            <span className="orientation-chip">
-              {isRotatedPortrait ? "AUTO-LANDSCAPE" : "LANDSCAPE READY"}
-            </span>
-          )}
+          <div className="menu-header-actions">
+            {isTouchDevice && (
+              <span className="orientation-chip">
+                {isRotatedPortrait ? "AUTO-LANDSCAPE" : "LANDSCAPE READY"}
+              </span>
+            )}
+            <button
+              type="button"
+              className="how-to-play-btn"
+              onClick={() => setShowHowToPlay(true)}
+            >
+              HOW TO PLAY ?
+            </button>
+          </div>
         </div>
 
         <div className="menu-scroll-body">
@@ -382,10 +392,48 @@ function RacingGameShell() {
 
         <p className="controls-legend">
           {showTouchLegend
-            ? "LEFT: STEER (BUTTONS / SLIDER / TILT) · RIGHT: BRAKE, GAS & DRS"
-            : "WASD / ARROWS: DRIVE · E / SPACE: DRS · C: CAMERA · M: SOUND"}
+            ? "LEFT: STEER (BUTTONS / SLIDER / TILT) · RIGHT: BRAKE, GAS & DRS · R: RESET"
+            : "W/↑: GAS · S/↓: BRAKE / REV · A/D or ←/→: STEER · E/SPACE: DRS · R: RESET · C: CAMERA · ESC: PAUSE"}
         </p>
       </section>
+
+      {showHowToPlay && (
+        <div className="modal-backdrop" onClick={() => setShowHowToPlay(false)}>
+          <div className="modal how-to-play-modal" onClick={(e) => e.stopPropagation()}>
+            <p className="eyebrow">DRIVER BRIEFING</p>
+            <h2>HOW TO PLAY</h2>
+
+            <div className="htp-grid">
+              <div className="htp-section">
+                <h3>CONTROLS</h3>
+                <div className="htp-row"><span>ACCELERATE</span><kbd>W / ↑</kbd></div>
+                <div className="htp-row"><span>BRAKE / REVERSE</span><kbd>S / ↓</kbd></div>
+                <div className="htp-row"><span>STEER</span><kbd>A / D · ← / →</kbd></div>
+                <div className="htp-row"><span>DRS (IN GREEN ZONES)</span><kbd>E / SPACE</kbd></div>
+                <div className="htp-row"><span>RESET TO TRACK</span><kbd>R</kbd></div>
+                <div className="htp-row"><span>CAMERA VIEW</span><kbd>C</kbd></div>
+                <div className="htp-row"><span>MUTE / PAUSE</span><kbd>M · ESC</kbd></div>
+              </div>
+
+              <div className="htp-section">
+                <h3>RACE RULES &amp; TIPS</h3>
+                <ul className="htp-list">
+                  <li><b>Lights Out:</b> Hold on the grid during the 5-red-light sequence. Clocks start at lights out.</li>
+                  <li><b>DRS Zones:</b> Look for green <b>DRS</b> trackside boards &amp; minimap lines. Press <b>E</b> or <b>Space</b> inside a zone for extra straight-line speed.</li>
+                  <li><b>Track Limits:</b> Leaving the tarmac scrubs speed in gravel/grass and triggers warnings. 3 warnings = <b>+2s penalty</b>.</li>
+                  <li><b>Recovery:</b> Stuck or spun out? Press <b>R</b> or click <b>RESET (R)</b> to return to the centerline at 0 km/h.</li>
+                </ul>
+              </div>
+            </div>
+
+            <div className="modal-btn-row" style={{ marginTop: "16px" }}>
+              <button type="button" className="primary-btn" onClick={() => setShowHowToPlay(false)}>
+                GOT IT <span>→</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

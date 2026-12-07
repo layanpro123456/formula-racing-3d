@@ -20,10 +20,20 @@ export interface CollisionAlert {
   severity: number;
 }
 
+export interface TrackLimitsAlert {
+  id: number;
+  warnings: number;
+  penaltyAdded: number;
+  totalPenalty: number;
+}
+
 interface RacingHUDProps {
   telemetry: TelemetryData;
   playerLap: number;
   totalLaps: number;
+  lastLapTime?: number | null;
+  bestLapTime?: number | null;
+  lapDelta?: number | null;
   aiCars: AICarState[];
   track: Track;
   spline?: Spline3D;
@@ -40,8 +50,10 @@ interface RacingHUDProps {
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
   collisionAlert?: CollisionAlert | null;
+  trackLimitsAlert?: TrackLimitsAlert | null;
   impactFlashSeq?: number;
   onResetToTrack?: () => void;
+  onRestartRace?: () => void;
   canReset?: boolean;
 }
 
@@ -49,6 +61,9 @@ export function RacingHUD({
   telemetry,
   playerLap,
   totalLaps,
+  lastLapTime = null,
+  bestLapTime = null,
+  lapDelta = null,
   aiCars,
   track,
   spline,
@@ -65,8 +80,10 @@ export function RacingHUD({
   isFullscreen = false,
   onToggleFullscreen,
   collisionAlert = null,
+  trackLimitsAlert = null,
   impactFlashSeq = 0,
   onResetToTrack,
+  onRestartRace,
   canReset = true
 }: RacingHUDProps) {
   const [visibleCommentary, setVisibleCommentary] = React.useState<CommentaryState["latestMessage"] | null>(null);
@@ -123,7 +140,7 @@ export function RacingHUD({
 
   // Defensively guarded display values
   const displaySpeed = Number.isFinite(telemetry.speedKmh) ? telemetry.speedKmh : 0;
-  const displayRpm = Number.isFinite(telemetry.rpm) ? telemetry.rpm : 4000;
+  const displayRpm = Number.isFinite(telemetry.rpm) ? telemetry.rpm : 1800;
   const displayBrakeTemp = Number.isFinite(telemetry.brakeTemp) ? telemetry.brakeTemp : 100;
   const displayGear = telemetry.gear === -1 || telemetry.isReverse || telemetry.speedMs < -0.2
     ? "R"
@@ -177,6 +194,25 @@ export function RacingHUD({
         </div>
       )}
 
+      {/* Race Control Track Limits Banner */}
+      {!collisionAlert && trackLimitsAlert && (
+        <div
+          className={`race-control-banner ${
+            trackLimitsAlert.penaltyAdded > 0 ? "severity-penalty" : "severity-warning"
+          }`}
+        >
+          <div className="rc-header">
+            <span className="rc-badge">RACE CONTROL</span>
+            <span className="rc-incident">TRACK LIMITS VIOLATION</span>
+          </div>
+          <div className="rc-verdict">
+            {trackLimitsAlert.penaltyAdded > 0
+              ? `+${trackLimitsAlert.penaltyAdded}s TIME PENALTY — REPEATED OFF-TRACK (TOTAL: +${trackLimitsAlert.totalPenalty.toFixed(1)}s)`
+              : `WARNING ${trackLimitsAlert.warnings}/2 — STAY INSIDE WHITE LINES (3RD = +2s PENALTY)`}
+          </div>
+        </div>
+      )}
+
       {/* 5-Red-Lights Countdown Sequence Overlay */}
       {countdown !== null && (
         <div className="countdown-backdrop">
@@ -222,6 +258,11 @@ export function RacingHUD({
           {!telemetry.drsActive && telemetry.drsAvailable && (
             <span className="flag drs-ready">
               {touchControlsActive ? "DRS READY" : "DRS AVAILABLE (PRESS E / SPACE)"}
+            </span>
+          )}
+          {!telemetry.drsActive && !telemetry.drsAvailable && telemetry.drsDistanceMeters > 0 && telemetry.drsDistanceMeters <= 350 && (
+            <span className="flag drs-approaching">
+              DRS IN {telemetry.drsDistanceMeters}M
             </span>
           )}
         </div>
@@ -302,7 +343,13 @@ export function RacingHUD({
 
           <div className="drs-pod">
             <span className={`drs-indicator ${telemetry.drsActive ? "active" : telemetry.drsAvailable ? "available" : ""}`}>
-              DRS
+              {telemetry.drsActive
+                ? "DRS ON"
+                : telemetry.drsAvailable
+                  ? "DRS RDY"
+                  : telemetry.drsDistanceMeters > 0 && telemetry.drsDistanceMeters <= 350
+                    ? `DRS ${telemetry.drsDistanceMeters}M`
+                    : "DRS"}
             </span>
             <span className={`rpm-text ${displayRpm > 11800 ? "rpm-redline" : ""}`}>
               {displayRpm} RPM
@@ -330,6 +377,22 @@ export function RacingHUD({
           <div className="card-row">
             <span className="lbl">TIME</span>
             <span className="val mono">{formatTime(telemetry.lapTime)}</span>
+          </div>
+          {lapDelta !== null && Number.isFinite(lapDelta) && (
+            <div className="card-row">
+              <span className="lbl">DELTA</span>
+              <span className={`val mono ${lapDelta <= 0 ? "delta-fast" : "delta-slow"}`}>
+                {lapDelta <= 0 ? `-${Math.abs(lapDelta).toFixed(3)}s` : `+${lapDelta.toFixed(3)}s`}
+              </span>
+            </div>
+          )}
+          <div className="card-row">
+            <span className="lbl">LAST</span>
+            <span className="val mono">{lastLapTime !== null ? formatTime(lastLapTime) : "--:--.---"}</span>
+          </div>
+          <div className="card-row">
+            <span className="lbl">BEST</span>
+            <span className="val mono highlight-best">{bestLapTime !== null ? formatTime(bestLapTime) : "--:--.---"}</span>
           </div>
           <div className="card-row">
             <span className="lbl">SECTOR</span>
@@ -397,15 +460,28 @@ export function RacingHUD({
           {onResetToTrack && (
             <button
               type="button"
-              className="action-btn"
+              className={`action-btn ${canReset ? "reset-ready-btn" : ""}`}
               disabled={!canReset}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onResetToTrack();
               }}
-              title="Reset to Middle of Road at 0 km/h (R)"
+              title={canReset ? "Reset to Middle of Road at 0 km/h (R)" : "Available after lights out"}
             >
-              RESET (R)
+              {canReset ? "RESET (R)" : "RESET (WAIT)"}
+            </button>
+          )}
+          {onRestartRace && (
+            <button
+              type="button"
+              className="action-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRestartRace();
+              }}
+              title="Restart Session from Grid"
+            >
+              RESTART
             </button>
           )}
           <button type="button" className="action-btn pause-btn" onClick={onPause}>
